@@ -15,6 +15,7 @@ class TestGitInstall(unittest.TestCase):
         for use_cdn, cdn_success in ((False, False), (True, True), (True, False)):
             with self.subTest(use_cdn=use_cdn, cdn_success=cdn_success):
                 manager = Mock(spec=GitManager)
+                manager.MirrorChyan = False
                 manager.GitOverCdn = use_cdn
                 # 未显式赋值时 Mock 属性恒为真值，会误入 MirrorChyan 分支提前返回。
                 manager.MirrorChyan = False

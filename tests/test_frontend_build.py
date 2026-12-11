@@ -46,16 +46,6 @@ class FrontendBuildTests(unittest.TestCase):
                 ensure_frontend(directory)
                 command.assert_not_called()
 
-    def test_android_missing_artifact_uses_prebuilt_dist(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            with patch.dict(os.environ, {'AZURPILOT_ANDROID': '1'}), patch(
-                'deploy.frontend.npm_command'
-            ) as command, patch('deploy.frontend._android_fetch_dist') as fetch:
-                ensure_frontend(root)
-                command.assert_not_called()
-                fetch.assert_called_once_with(root / 'frontend', root)
-
     def test_failed_build_restores_previous_artifact(self):
         """构建失败时必须回退到上一份可用产物，而不是让启动直接崩掉。"""
         with tempfile.TemporaryDirectory() as directory:

@@ -2,13 +2,25 @@
  * @fileoverview 舰队科技页用例：Tempesta 舰船前后排约束、里程碑依赖预览与手动记录显式合并的留存行为。
  */
 
-import {expect as baseExpect, test} from '@playwright/test'
+import {expect as baseExpect, test, type Page} from '@playwright/test'
 import {rpc} from './fleet-helpers'
 import {routeRpc} from './rpc-route'
+import {mkdir} from 'node:fs/promises'
+import {resolve} from 'node:path'
+import {translateFleetTech} from '../src/fleet-tech/i18n'
 
 const expect = baseExpect.configure({timeout: 15000})
 test.setTimeout(60000)
 test.use({launchOptions: {ignoreDefaultArgs: ['--hide-scrollbars']}})
+
+// Existing detailed-table workflows explicitly open the full view; the overview is tested below.
+async function openDetailedView(page: Page) {
+  const details = page.getByRole('button', {name: /^(完整明细|Detailed columns)$/})
+  await expect(details).toBeVisible()
+  if (await details.getAttribute('aria-pressed') === 'false') await details.click()
+  const filters = page.getByRole('button', {name: /^(筛选条件|Filters)( \(\d+\))?$/})
+  if (await filters.getAttribute('aria-expanded') === 'false') await filters.click()
+}
 
 test.beforeEach(async ({page}, info) => {
   await page.addInitScript(({language, theme}) => {
@@ -25,6 +37,7 @@ for (const {language, width} of [{language: 'zh-CN', width: 1280}, {language: 'e
     await rpc(page, 'instances.create', {name: instance})
     await page.goto('about:blank')
     await page.goto(`/#/i/${instance}/task/FleetAnalysis?tab=technology`)
+    await openDetailedView(page)
 
     const surface = page.locator('.ft-technology-table')
     const region = surface.getByRole('region')
@@ -38,7 +51,7 @@ for (const {language, width} of [{language: 'zh-CN', width: 1280}, {language: 'e
     await lastHeader.scrollIntoViewIfNeeded()
     await expect(lastHeader).toBeInViewport()
     if (language === 'zh-CN') {
-      for (const label of ['编号', '舰种', '合计']) {
+      for (const label of ['编号', '舰种']) {
         const text = region.getByRole('button', {name: label, exact: true}).locator('span').first()
         await expect(text).toHaveCSS('white-space', 'nowrap')
       }
@@ -63,6 +76,7 @@ test('technology milestone data stays legible in dark theme outside edit mode', 
   await rpc(page, 'fleetTech.patch', {instance, revision: original.revision, changes: [{group_type: 10102, owned: true, full_star: true, lv120: true, awakening_pending: true}], nations: {}})
   await page.goto('about:blank')
   await page.goto(`/#/i/${instance}/task/FleetAnalysis?tab=technology`)
+  await openDetailedView(page)
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'modern-dark')
   const row = page.locator('#technology-10102')
   await expect(row.locator('.ft-marked').first()).toBeVisible()
@@ -98,6 +112,7 @@ test('sticky technology header paints its own separators over scrolled rows', as
   await rpc(page, 'instances.create', {name: instance})
   await page.goto('about:blank')
   await page.goto(`/#/i/${instance}/task/FleetAnalysis?tab=technology`)
+  await openDetailedView(page)
 
   const region = page.getByRole('region', {name: '舰队科技', exact: true})
   const header = region.locator('thead')
@@ -127,6 +142,7 @@ test('wheel and drag reach both ends while the ship name stays in view on wider 
   await rpc(page, 'instances.create', {name: instance})
   await page.goto('about:blank')
   await page.goto(`/#/i/${instance}/task/FleetAnalysis?tab=technology`)
+  await openDetailedView(page)
 
   const region = page.getByRole('region', {name: '舰队科技', exact: true})
   const horizontal = page.locator('.fleet-technology [data-slot=table-scroll-control]')
@@ -209,7 +225,7 @@ test('wheel and drag reach both ends while the ship name stays in view on wider 
   await expect.poll(() => main.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
 })
 
-test('technology reload stays in the page header and preserves the draft', async ({page}, info) => {
+test('technology catalog failure can retry and drafts survive tab navigation', async ({page}, info) => {
   await page.setViewportSize({width: 390, height: 844})
   const instance = `tech-reload-${info.testId.replace(/[^a-z0-9]/gi, '').slice(-12)}-${info.retry}`
   await page.goto('/'); await rpc(page, 'instances.create', {name: instance}); await page.goto('about:blank')
@@ -233,48 +249,24 @@ test('technology reload stays in the page header and preserves the draft', async
     })
   })
   await page.goto(`/#/i/${instance}/task/FleetAnalysis?tab=technology`)
-  const reload = page.getByRole('button', {name: '重新载入', exact: true})
-  await expect(reload).toHaveCount(1)
-  await expect(reload).toBeVisible()
-  const original = await reload.elementHandle()
-  expect(original).not.toBeNull()
+  await expect(page.getByRole('button', {name: '重新载入', exact: true})).toHaveCount(0)
   await expect.poll(() => !!releaseCatalog).toBe(true)
-  await expect(reload).toBeEnabled()
-  await reload.click()
   releaseCatalog!()
   await expect(page.getByText('测试图鉴读取失败', {exact: true})).toBeVisible()
-  await expect(reload).toBeEnabled()
-  const technologyRequests = () => requests.filter(request => request.method.startsWith('fleetTech.')).map(request => request.method).sort()
-  expect(technologyRequests()).toEqual(['fleetTech.catalog', 'fleetTech.report'])
-  await reload.click()
-  expect(await reload.evaluate((element, initial) => element === initial, original)).toBe(true)
+  await page.getByRole('button', {name: '重试', exact: true}).click()
   await page.getByLabel('搜索舰名', {exact: true}).fill('杜威')
-  expect(technologyRequests()).toEqual(['fleetTech.catalog', 'fleetTech.catalog', 'fleetTech.report', 'fleetTech.report'])
+  expect(requests.filter(request => request.method === 'fleetTech.catalog')).toHaveLength(2)
   await page.getByRole('button', {name: '记录编辑模式', exact: true}).click()
-  const milestone = page.getByRole('button', {name: '杜威 · 获得 · 未完成', exact: true})
-  await milestone.click()
+  await page.getByRole('button', {name: '杜威 · 获得 · 未完成', exact: true}).click()
   const changed = page.getByRole('button', {name: '杜威 · 获得 · 已完成', exact: true})
   await expect(changed).toHaveAttribute('aria-pressed', 'true')
-  await expect(reload).toHaveCount(1)
-  const reloadBox = await reload.boundingBox(), tabsBox = await page.getByRole('tablist', {name: '舰船数据'}).boundingBox()
-  expect(reloadBox).not.toBeNull(); expect(tabsBox).not.toBeNull()
-  expect(reloadBox!.y + reloadBox!.height).toBeLessThanOrEqual(tabsBox!.y)
-  const start = requests.length
-  await reload.click()
-  await expect.poll(() => requests.slice(start).map(request => request.method)).toEqual(['fleetTech.report'])
-  await expect.poll(() => responses.includes(requests[start].id)).toBe(true)
-  expect(requests.slice(start).map(request => request.method)).toEqual(['fleetTech.report'])
+  for (const tab of ['我的舰船', '养成计算', '舰队科技']) {
+    await page.getByRole('tab', {name: tab, exact: true}).click()
+    await expect(page.getByRole('button', {name: '重新载入', exact: true})).toHaveCount(0)
+  }
   await expect(changed).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByRole('button', {name: '放弃草稿', exact: true})).toBeVisible()
-  for (const tab of ['我的舰船', '养成计算', '扫描更新']) {
-    await page.getByRole('tab', {name: tab, exact: true}).click()
-    await expect(reload).toHaveCount(1)
-    await expect(reload).toBeEnabled()
-    expect(await reload.evaluate((element, initial) => element === initial, original)).toBe(true)
-  }
-  await page.getByRole('tab', {name: '舰队科技', exact: true}).click()
-  await expect(reload).toHaveCount(1)
-  expect(await reload.evaluate((element, initial) => element === initial, original)).toBe(true)
+  await page.reload()
   await expect(changed).toHaveAttribute('aria-pressed', 'true')
 })
 
@@ -282,6 +274,7 @@ test('Tempesta sailing ships respect front and back positions', async ({page}, i
   const instance = `tech-position-${info.testId.replace(/[^a-z0-9]/gi, '').slice(-12)}-${info.retry}`
   await page.goto('/'); await rpc(page, 'instances.create', {name: instance}); await page.goto('about:blank'); await page.goto('/')
   await page.goto(`/#/i/${instance}/task/FleetAnalysis?tab=technology`)
+  await openDetailedView(page)
   await page.getByRole('button', {name: '飓风', exact: true}).click()
   const type = page.locator('.ft-filter-row').first()
   const rows = page.locator('.ft-table-wrap tbody tr[data-group]')
@@ -305,7 +298,7 @@ test('inline milestones preview dependency changes and save together independent
   const instance = `tech-facts-${info.testId.replace(/[^a-z0-9]/gi, '').slice(-12)}-${info.retry}`
   await page.goto('/'); await rpc(page, 'instances.create', {name: instance}); await page.goto('about:blank')
   let holdWrite = false
-  let releaseReport: (() => void) | undefined, releaseSave: (() => void) | undefined
+  let releaseSave: (() => void) | undefined
   await routeRpc(page, socket => {
     const server = socket.connectToServer()
     const methods = new Map<string, string>()
@@ -318,10 +311,6 @@ test('inline milestones preview dependency changes and save together independent
       const response = JSON.parse(message)
       if (response.type === 'response' && holdWrite) {
         const method = methods.get(response.id)
-        if (method === 'fleetTech.report' && !releaseReport) {
-          releaseReport = () => socket.send(message)
-          return
-        }
         if (method === 'fleetTech.patch' && !releaseSave) {
           releaseSave = () => socket.send(message)
           return
@@ -331,6 +320,7 @@ test('inline milestones preview dependency changes and save together independent
     })
   })
   await page.goto(`/#/i/${instance}/task/FleetAnalysis?tab=technology&group=10102`)
+  await openDetailedView(page)
   await page.getByLabel('搜索舰名', {exact: true}).fill('杜威')
   const row = page.locator('.ft-table-wrap tbody tr[data-group="10102"]')
   const milestone = (stage: string, state: string) => row.getByRole('button', {name: `杜威 · ${stage} · ${state}`, exact: true})
@@ -341,18 +331,14 @@ test('inline milestones preview dependency changes and save together independent
   const before = await rpc(page, 'fleetTech.report', {instance})
   expect(before.ships.find(ship => ship.group_type === 10102)).toMatchObject({owned: false, full_star: false, lv120: false})
   await expect(page.getByRole('button', {name: '合并舰船数据', exact: true})).toBeDisabled()
-  const reload = page.getByRole('button', {name: '重新载入', exact: true})
   holdWrite = true
-  await reload.click()
-  await expect.poll(() => !!releaseReport).toBe(true)
   await page.getByRole('button', {name: '保存', exact: true}).click()
   await expect.poll(() => !!releaseSave).toBe(true)
-  await expect(reload).toBeDisabled()
+  await expect(page.getByRole('button', {name: '保存', exact: true})).toBeDisabled()
   releaseSave!()
   await expect(page.locator('.ft-modified')).toHaveCount(0)
   await expect(page.getByRole('button', {name: '保存', exact: true})).toBeDisabled()
-  await expect(reload).toBeEnabled()
-  releaseReport!()
+  await expect(page.getByRole('button', {name: '合并舰船数据', exact: true})).toBeEnabled()
   const saved = await rpc(page, 'fleetTech.report', {instance})
   expect(saved.ships.find(ship => ship.group_type === 10102)).toMatchObject({owned: true, full_star: true, lv120: true, current_count: 0, points: 15})
   await milestone('满星', '已完成').click()
@@ -380,6 +366,7 @@ test('manual milestones survive current copies until explicit merge and remain a
   ]})
   const card = dock.ships[0]
   await page.goto(`/#/i/${instance}/task/FleetAnalysis?tab=technology&group=10102`)
+  await openDetailedView(page)
   await page.getByLabel('搜索舰名', {exact: true}).fill('杜威')
   const row = page.locator('.ft-table-wrap tbody tr[data-group="10102"]')
   const milestone = (stage: string, state: string) => row.getByRole('button', {name: `杜威 · ${stage} · ${state}`, exact: true})
@@ -415,3 +402,63 @@ test('manual milestones survive current copies until explicit merge and remain a
   const after = await rpc(page, 'fleetTech.report', {instance})
   expect(after.ships.find(ship => ship.group_type === 10102)).toMatchObject({owned: true, full_star: true, lv120: false, points: 10})
 })
+
+for (const language of ['zh-CN', 'en-US'] as const) {
+  test(`technology progress overview prioritizes earned points and unfinished records (${language})`, async ({page}, info) => {
+    const tr = (key: string) => translateFleetTech(language, key)
+    const instance = `tech-overview-${info.testId.replace(/[^a-z0-9]/gi, '').slice(-12)}-${info.retry}`
+    await page.setViewportSize({width: 1280, height: 1000})
+    await page.goto('/')
+    await rpc(page, 'instances.create', {name: instance})
+    const initial = await rpc(page, 'fleetTech.report', {instance})
+    const saved = await rpc(page, 'fleetTech.patch', {instance, revision: initial.revision, changes: [
+      {group_type: 10102, owned: true, full_star: false, lv120: false},
+      {group_type: 10706, owned: true, full_star: true, lv120: true},
+    ], nations: {}})
+    const catalog = await rpc(page, 'fleetTech.catalog', {instance})
+    const count = catalog.ships.filter(ship => ship.technology).length
+    await page.goto('about:blank')
+    await page.goto(`/#/i/${instance}/task/FleetAnalysis?tab=technology`)
+    const table = page.locator('.ft-technology-table')
+    const earned = page.locator('.ft-earned > strong')
+    await expect(earned).toHaveText(saved.confirmed_points.toLocaleString(language))
+    await expect(page.locator('.ft-earned > small')).toContainText(catalog.max_points.toLocaleString(language))
+    await expect(table.getByRole('table')).toHaveAttribute('aria-rowcount', String(count + 2))
+    await expect(table.getByRole('columnheader', {name: tr('earnedPoints'), exact: true})).toBeVisible()
+    await expect(table.getByRole('columnheader', {name: tr('efficiency'), exact: true})).toHaveCount(0)
+    await expect(page.locator('#fleet-tech-filters')).toHaveCount(0)
+    const progress = saved.ships.find(ship => ship.group_type === 10102)!
+    const technology = catalog.ships.find(ship => ship.group_type === 10102)!.technology!
+    await expect(page.locator('#technology-10102 .ft-point-cap').locator('..')).toHaveText(`${progress.points} / ${technology.pt_get + technology.pt_upgrage + technology.pt_level}`)
+    const views = page.getByRole('group', {name: tr('nextSteps'), exact: true})
+    await views.getByRole('button').filter({hasText: tr('todo120')}).click()
+    await expect(table.locator('tbody tr')).toHaveCount(1)
+    await expect(table.locator('tbody tr')).toHaveAttribute('data-group', '10102')
+    await expect(earned).toHaveText(saved.confirmed_points.toLocaleString(language))
+    await views.getByRole('button').filter({hasText: tr('ownedMissingStar')}).click()
+    await expect(table.locator('tbody tr')).toHaveCount(1)
+    await views.getByRole('button').filter({hasText: tr('all')}).click()
+    await expect(table.getByRole('table')).toHaveAttribute('aria-rowcount', String(count + 2))
+    const filter = page.getByRole('button', {name: tr('filterControls'), exact: true})
+    await filter.click()
+    await expect(page.locator('#fleet-tech-filters')).toBeVisible()
+    await filter.click()
+    await expect(page.locator('#fleet-tech-filters')).toHaveCount(0)
+    const details = page.getByRole('button', {name: tr('showDetails'), exact: true})
+    await details.click()
+    await expect(table.getByRole('columnheader', {name: tr('efficiency'), exact: true})).toBeVisible()
+    await details.click()
+    await expect(table.getByRole('columnheader', {name: tr('efficiency'), exact: true})).toHaveCount(0)
+    await page.locator('.ft-guide summary').click()
+    await expect(page.getByText(tr('efficiencyHelp'), {exact: true})).toBeVisible()
+    await page.locator('.ft-guide summary').click()
+    const output = resolve('../log/ship_cards')
+    await mkdir(output, {recursive: true})
+    await page.getByRole('heading', {name: language === 'zh-CN' ? '舰船数据' : 'Ship data', exact: true}).scrollIntoViewIfNeeded()
+    await page.locator('main').screenshot({animations: 'disabled', path: resolve(output, `technology-overview-${language}.png`)})
+    await page.setViewportSize({width: 375, height: 844})
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+    await page.getByRole('heading', {name: language === 'zh-CN' ? '舰船数据' : 'Ship data', exact: true}).scrollIntoViewIfNeeded()
+    await page.screenshot({animations: 'disabled', path: resolve(output, `technology-overview-mobile-${language}.png`)})
+  })
+}

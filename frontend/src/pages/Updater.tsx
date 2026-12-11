@@ -3,18 +3,17 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
-import { useOutletContext } from 'react-router-dom'
-import { ArrowDown, ArrowUp, Check, CircleAlert, Copy, Download, ExternalLink, Eye, EyeOff, GitBranch, GitCommitHorizontal, RefreshCw, TriangleAlert, X } from 'lucide-react'
+import { useNavigate, useOutletContext } from 'react-router-dom'
+import { ArrowDown, ArrowUp, Check, CircleAlert, Copy, Download, ExternalLink, GitBranch, GitCommitHorizontal, RefreshCw, Settings, TriangleAlert, X } from 'lucide-react'
 import { api } from '../api/client'
 import type { UpdaterState } from '../app/updater'
 import { useApp, useConnection } from '../app/context'
 import { usePageRead } from '../app/usePageRead'
 import { ActionGroup, Empty, Modal, PageTitle, Panel, PanelBody, PanelHeading } from '../components/ui'
 import { LoadBoundary } from '../components/ui/load-boundary'
-import { Button } from '../components/ui/button'
-import { Input } from '../components/ui/input'
 import { Switch } from './settings-ui/switch'
 import { localeForLanguage, type UiKey } from '../i18n'
+import {FleetVirtualList} from './FleetVirtualViews'
 import './Updater.css'
 
 /** 后端更新状态字符串 → 界面文案键；'run update' 与 apply 共用一条文案。 */
@@ -30,30 +29,26 @@ const states: Record<string, UiKey> = {idle: 'updater.state.idle', android: 'upd
 export function Updater() {
   const {data, error: statusError, refresh} = useOutletContext<UpdaterState>()
   const {ui} = useApp()
+  const navigate = useNavigate()
   const connection = useConnection()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [confirmMismatch, setConfirmMismatch] = useState(false)
   const [copiedSha, setCopiedSha] = useState('')
   const [mcEnabled, setMcEnabled] = useState(Boolean(data?.mirrorChyanEnabled))
-  const [mcCdk, setMcCdk] = useState('')
-  const [mcShowCdk, setMcShowCdk] = useState(false)
   const [mcSaving, setMcSaving] = useState(false)
-  const [mcNotice, setMcNotice] = useState('')
   useEffect(() => {
     if (data?.mirrorChyanEnabled !== undefined) setMcEnabled(data.mirrorChyanEnabled)
   }, [data?.mirrorChyanEnabled])
   const local = data?.localHead, upstream = data?.upstreamHead
-  async function saveMirrorChyan(nextEnabled = mcEnabled) {
-    setMcSaving(true); setMcNotice(''); setError('')
+  async function toggleMirrorChyan(nextEnabled: boolean) {
+    setMcEnabled(nextEnabled)
+    setMcSaving(true); setError('')
     try {
-      const values: Record<string, unknown> = {UseMirrorChyan: nextEnabled}
-      if (mcCdk.trim()) values.MirrorChyanCdk = mcCdk.trim()
-      await api.request('settings.patch', {values})
-      setMcCdk('')
-      setMcNotice(ui('updater.mirrorchyan.saved'))
+      await api.request('settings.patch', {values: {UseMirrorChyan: nextEnabled}})
       refresh()
     } catch (err) {
+      setMcEnabled(!nextEnabled)
       setError((err as Error).message)
     } finally {
       setMcSaving(false)
@@ -117,43 +112,15 @@ export function Updater() {
       {!data.managedByAndroid && <Panel className="mirrorchyan-panel">
         <PanelHeading
           title={ui('updater.mirrorchyan.title')}
-          actions={<a className="mirrorchyan-link" href="https://mirrorchyan.com?source=azurpilot_updater" target="_blank" rel="noreferrer">{ui('updater.mirrorchyan.getCdk')}<ExternalLink size={12}/></a>}
+          actions={<div className="mirrorchyan-head-actions">
+            <a className="mirrorchyan-link" href="https://mirrorchyan.com?source=azurpilot_updater" target="_blank" rel="noreferrer">{ui('updater.mirrorchyan.getCdk')}<ExternalLink size={12}/></a>
+            <Switch aria-label={ui('updater.mirrorchyan.title')} checked={mcEnabled} disabled={mcSaving || connection !== 'ready'} onCheckedChange={next => void toggleMirrorChyan(next)}/>
+          </div>}
         />
         <PanelBody className="mirrorchyan-body">
-          <p className="mirrorchyan-desc">{ui('updater.mirrorchyan.desc')}</p>
-          <div className="mirrorchyan-controls">
-            <label className="mirrorchyan-toggle">
-              <Switch checked={mcEnabled} disabled={mcSaving || connection !== 'ready'} onCheckedChange={next => {
-                setMcEnabled(next)
-                void saveMirrorChyan(next)
-              }}/>
-              <span>{ui('updater.mirrorchyan.toggle')}</span>
-            </label>
-            <div className="mirrorchyan-cdk-group">
-              <Input
-                type={mcShowCdk ? 'text' : 'password'}
-                className="mirrorchyan-cdk"
-                value={mcCdk}
-                autoComplete="new-password"
-                disabled={mcSaving || connection !== 'ready'}
-                placeholder={data.mirrorChyanConfigured ? ui('updater.mirrorchyan.cdkSaved') : ui('updater.mirrorchyan.cdkPlaceholder')}
-                onChange={e => setMcCdk(e.target.value)}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                disabled={mcSaving || connection !== 'ready'}
-                aria-label={mcShowCdk ? ui('common.hidePassword') : ui('common.showPassword')}
-                aria-pressed={mcShowCdk}
-                onClick={() => setMcShowCdk(v => !v)}
-              >
-                {mcShowCdk ? <EyeOff/> : <Eye/>}
-              </Button>
-            </div>
-            <button type="button" className="button secondary" disabled={mcSaving || connection !== 'ready'} onClick={() => void saveMirrorChyan(mcEnabled)}>{ui('updater.mirrorchyan.save')}</button>
+          <div className="mirrorchyan-row">
+            <button type="button" className="button secondary" onClick={() => navigate('/settings')}><Settings size={14}/>{ui('updater.mirrorchyan.openSettings')}</button>
           </div>
-          {mcNotice && <p className="mirrorchyan-status">{mcNotice}</p>}
         </PanelBody>
       </Panel>}
       {!data.managedByAndroid && !data.mirrorChyanEnabled && <CommitList key={JSON.stringify([local, upstream])} local={local} upstream={upstream} branch={data.branch}/>}
@@ -176,17 +143,22 @@ function CommitList({local, upstream, branch}: {local?: string | null; upstream?
   const {ui, language} = useApp()
   const connection = useConnection()
   const [offset, setOffset] = useState(0)
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const load = useCallback(() => api.request('updater.commits', {offset, limit: 50}), [offset])
   const {data: history, ready, error, busy, reload} = usePageRead(String(offset), connection === 'ready' && local !== undefined, load)
   return <Panel className="commit-panel">
     <PanelHeading icon={<GitCommitHorizontal size={18}/>} title={ui('updater.commits')} actions={<div className="branch-summary"><span className="count-badge">{history?.total ?? '—'}</span><GitBranch size={16}/><span>{branch}</span></div>}/>
     <LoadBoundary ready={ready} error={error} retry={reload}>
-        {history?.entries.length ? <div className="commit-list">{history.entries.map(commit => <article className="commit-row" key={commit.sha}>
+        {history?.entries.length ? <div className="commit-list"><FleetVirtualList items={history.entries} getKey={commit => commit.sha}
+          resetKey={String(offset)} label={ui('updater.commits')} rowHeight={82} renderItem={commit => <article className="commit-row" key={commit.sha}>
           <GitCommitHorizontal className="commit-node" size={18}/><div className="commit-detail"><div className="commit-subject">{commit.message.split('\n')[0]}{commit.sha === local && <span className="commit-ref local">{ui('updater.localHead')}</span>}{commit.sha === upstream && <span className="commit-ref upstream">{ui('updater.upstreamHead')}</span>}</div>
-          {commit.message.includes('\n') && <details><summary>{ui('updater.expandDetails')}</summary><pre>{commit.message.slice(commit.message.indexOf('\n')).trim()}</pre></details>}
+          {commit.message.includes('\n') && <details open={expanded[commit.sha] ?? false} onToggle={event => {
+            const open = event.currentTarget.open
+            setExpanded(current => Boolean(current[commit.sha]) === open ? current : {...current, [commit.sha]: open})
+          }}><summary>{ui('updater.expandDetails')}</summary><pre>{commit.message.slice(commit.message.indexOf('\n')).trim()}</pre></details>}
           <div className="commit-meta"><span>{commit.author}</span><time dateTime={commit.date}>{new Date(commit.date).toLocaleString(localeForLanguage(language))}</time></div></div>
           <code className="commit-sha-chip" title={commit.sha}>{commit.sha.slice(0, 7)}</code>
-        </article>)}</div> : <Empty title={ui('updater.noCommits')}/>}
+        </article>}/></div> : <Empty title={ui('updater.noCommits')}/>}
         <div className="commit-pagination"><span>{history?.total ? `${offset + 1}–${Math.min(offset + 50, history.total)} / ${history.total}` : '0'}</span><button className="button" disabled={busy || offset === 0} onClick={() => setOffset(value => Math.max(0, value - 50))}>{ui('common.previous')}</button><button className="button" disabled={busy || !history?.hasMore} onClick={() => setOffset(value => value + 50)}>{ui('common.next')}</button></div>
     </LoadBoundary>
   </Panel>
